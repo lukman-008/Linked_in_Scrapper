@@ -149,7 +149,9 @@ async function createServer() {
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Failed to extract company posts.';
-      return res.status(502).json({ error: message });
+      const status =
+        message.includes('permitted') || message.includes('Invalid') ? 400 : 502;
+      return res.status(status).json({ error: message });
     }
   });
 

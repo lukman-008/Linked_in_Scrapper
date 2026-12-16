@@ -8,7 +8,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { LinkedInRecord } from '../types/scraper.ts';
 import {
   formatRecordDate,
@@ -39,6 +39,11 @@ export function RecordDetailDrawer({
 }: RecordDetailDrawerProps) {
   const [copiedMode, setCopiedMode] = useState<'json' | 'text' | null>(null);
   const [busyAction, setBusyAction] = useState<'fetch' | 'search' | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActionError(null);
+  }, [record?.id]);
 
   if (!record) return null;
 
@@ -57,8 +62,11 @@ export function RecordDetailDrawer({
   const handleDirectFetch = async () => {
     if (!onDirectFetch || !safeUrl) return;
     setBusyAction('fetch');
+    setActionError(null);
     try {
       await onDirectFetch(safeUrl);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Direct fetch failed.');
     } finally {
       setBusyAction(null);
     }
@@ -67,8 +75,11 @@ export function RecordDetailDrawer({
   const handleRecoverSearch = async () => {
     if (!onRecoverSearch || !safeUrl) return;
     setBusyAction('search');
+    setActionError(null);
     try {
       await onRecoverSearch(safeUrl);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Search recovery failed.');
     } finally {
       setBusyAction(null);
     }
@@ -123,6 +134,14 @@ export function RecordDetailDrawer({
         </div>
 
         <div className="flex-1 space-y-6 overflow-y-auto px-6 py-6">
+          {actionError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs leading-relaxed text-rose-800"
+            >
+              {actionError}
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-5">
             <div>
               <p className="text-sm font-semibold text-slate-900">{record.authorName}</p>

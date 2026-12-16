@@ -196,6 +196,8 @@ export function DiscoverPanel({
           )
         );
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Direct fetch failed.');
     } finally {
       setEnrichingId(null);
     }
