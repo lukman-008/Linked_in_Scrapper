@@ -688,6 +688,20 @@ export function parseRawHtmlOrTextDeterministically(
   };
 }
 
+interface CachedCompanyPage {
+  companyName: string;
+  companyUrl: string;
+  posts: LinkedInRecord[];
+  expiresAt: number;
+}
+
+const COMPANY_CACHE_TTL_MS = 5 * 60 * 1000;
+const companyPageCache = new Map<string, CachedCompanyPage>();
+const inFlightCompanyRequests = new Map<
+  string,
+  Promise<{ companyName: string; companyUrl: string; posts: LinkedInRecord[] }>
+>();
+
 async function scrapeSingleCompanyPage(companyInput: string): Promise<{
   companyName: string;
   companyUrl: string;
@@ -713,102 +727,133 @@ async function scrapeSingleCompanyPage(companyInput: string): Promise<{
     targetUrl = `https://www.linkedin.com/company/${slug}`;
   }
 
-  const fetched = await fetchWithSafeRedirects(targetUrl);
-  if (fetched.redirectedToAuthwall || fetched.status === 999 || fetched.status === 403) {
-    throw new Error(
-      `LinkedIn gated direct access (HTTP ${fetched.status}) for ${targetUrl}.`
-    );
+  const cacheKey = targetUrl.toLowerCase();
+  const cached = companyPageCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      companyName: cached.companyName,
+      companyUrl: cached.companyUrl,
+      posts: cached.posts,
+    };
   }
-  if (fetched.status >= 400) {
-    throw new Error(`LinkedIn returned HTTP ${fetched.status} for ${targetUrl}.`);
+
+  const existingFlight = inFlightCompanyRequests.get(cacheKey);
+  if (existingFlight) {
+    return existingFlight;
   }
 
-  const $ = cheerio.load(fetched.html);
-  const companyName =
-    $('h1').first().text().trim() ||
-    $('meta[property="og:title"]').attr('content')?.split('|')[0]?.trim() ||
-    'LinkedIn Company';
+  const fetchPromise = (async () => {
+    const fetched = await fetchWithSafeRedirects(targetUrl);
+    if (fetched.redirectedToAuthwall || fetched.status === 999 || fetched.status === 403) {
+      throw new Error(
+        `LinkedIn gated direct access (HTTP ${fetched.status}) for ${targetUrl}.`
+      );
+    }
+    if (fetched.status >= 400) {
+      throw new Error(`LinkedIn returned HTTP ${fetched.status} for ${targetUrl}.`);
+    }
 
-  const posts: LinkedInRecord[] = [];
-  const seenUrns = new Set<string>();
-  const now = new Date().toISOString();
+    const $ = cheerio.load(fetched.html);
+    const companyName =
+      $('h1').first().text().trim() ||
+      $('meta[property="og:title"]').attr('content')?.split('|')[0]?.trim() ||
+      'LinkedIn Company';
 
-  $('article.main-feed-activity-card, article[data-activity-urn]').each((_, el) => {
-    const card = $(el);
-    const urn =
-      card.attr('data-activity-urn') ||
-      card.attr('data-featured-activity-urn') ||
-      '';
-    if (urn && seenUrns.has(urn)) return;
-    if (urn) seenUrns.add(urn);
+    const posts: LinkedInRecord[] = [];
+    const seenUrns = new Set<string>();
+    const now = new Date().toISOString();
 
-    const postText = card
-      .find('.attributed-text-segment-list__content, .feed-shared-update-v2__description')
-      .first()
-      .text()
-      .trim();
+    $('article.main-feed-activity-card, article[data-activity-urn]').each((_, el) => {
+      const card = $(el);
+      const urn =
+        card.attr('data-activity-urn') ||
+        card.attr('data-featured-activity-urn') ||
+        '';
+      if (urn && seenUrns.has(urn)) return;
+      if (urn) seenUrns.add(urn);
 
-    if (!postText) return;
+      const postText = card
+        .find('.attributed-text-segment-list__content, .feed-shared-update-v2__description')
+        .first()
+        .text()
+        .trim();
 
-    const timeText = card.find('time').first().text().replace(/\s+/g, ' ').trim();
-    const reactionsRaw = card
-      .find('[data-test-id="social-actions__reaction-count"]')
-      .first()
-      .text()
-      .replace(/[^\d]/g, '');
-    const commentsRaw = card
-      .find('[data-test-id="social-actions__comments"]')
-      .first()
-      .text()
-      .replace(/[^\d]/g, '');
+      if (!postText) return;
 
-    const postLinks = new Set<string>();
-    card.find('a[href]').each((__, anchor) => {
-      const href = $(anchor).attr('href');
-      if (
-        href &&
-        (href.startsWith('https://') || href.startsWith('http://')) &&
-        !href.includes('linkedin.com') &&
-        !href.includes('licdn.com')
-      ) {
-        postLinks.add(href);
-      }
+      const timeText = card.find('time').first().text().replace(/\s+/g, ' ').trim();
+      const reactionsRaw = card
+        .find('[data-test-id="social-actions__reaction-count"]')
+        .first()
+        .text()
+        .replace(/[^\d]/g, '');
+      const commentsRaw = card
+        .find('[data-test-id="social-actions__comments"]')
+        .first()
+        .text()
+        .replace(/[^\d]/g, '');
+
+      const postLinks = new Set<string>();
+      card.find('a[href]').each((__, anchor) => {
+        const href = $(anchor).attr('href');
+        if (
+          href &&
+          (href.startsWith('https://') || href.startsWith('http://')) &&
+          !href.includes('linkedin.com') &&
+          !href.includes('licdn.com')
+        ) {
+          postLinks.add(href);
+        }
+      });
+
+      const permalink = urn
+        ? `https://www.linkedin.com/feed/update/${urn}/`
+        : targetUrl;
+
+      const firstLine = postText.split(/\r?\n/)[0]?.trim() || `${companyName} Post`;
+
+      posts.push({
+        id: crypto.randomUUID(),
+        url: permalink,
+        recordType: 'post',
+        source: 'direct_fetch',
+        status: 'extracted',
+        title: firstLine.length > 90 ? `${firstLine.slice(0, 87)}...` : firstLine,
+        authorName: companyName,
+        authorUrl: targetUrl,
+        companyName,
+        publishedAt: timeText || undefined,
+        content: postText,
+        hashtags: extractHashtags(postText),
+        externalLinks: Array.from(postLinks).slice(0, 10),
+        likesCount: reactionsRaw ? Number(reactionsRaw) : null,
+        commentsCount: commentsRaw ? Number(commentsRaw) : null,
+        repostsCount: null,
+        httpStatus: fetched.status,
+        extractionNotes: 'Extracted directly from public company feed without login.',
+        extractedAt: now,
+      });
     });
 
-    const permalink = urn
-      ? `https://www.linkedin.com/feed/update/${urn}/`
-      : targetUrl;
-
-    const firstLine = postText.split(/\r?\n/)[0]?.trim() || `${companyName} Post`;
-
-    posts.push({
-      id: crypto.randomUUID(),
-      url: permalink,
-      recordType: 'post',
-      source: 'direct_fetch',
-      status: 'extracted',
-      title: firstLine.length > 90 ? `${firstLine.slice(0, 87)}...` : firstLine,
-      authorName: companyName,
-      authorUrl: targetUrl,
+    companyPageCache.set(cacheKey, {
       companyName,
-      publishedAt: timeText || undefined,
-      content: postText,
-      hashtags: extractHashtags(postText),
-      externalLinks: Array.from(postLinks).slice(0, 10),
-      likesCount: reactionsRaw ? Number(reactionsRaw) : null,
-      commentsCount: commentsRaw ? Number(commentsRaw) : null,
-      repostsCount: null,
-      httpStatus: fetched.status,
-      extractionNotes: 'Extracted directly from public company feed without login.',
-      extractedAt: now,
+      companyUrl: targetUrl,
+      posts,
+      expiresAt: Date.now() + COMPANY_CACHE_TTL_MS,
     });
-  });
 
-  return {
-    companyName,
-    companyUrl: targetUrl,
-    posts,
-  };
+    return {
+      companyName,
+      companyUrl: targetUrl,
+      posts,
+    };
+  })();
+
+  inFlightCompanyRequests.set(cacheKey, fetchPromise);
+  try {
+    return await fetchPromise;
+  } finally {
+    inFlightCompanyRequests.delete(cacheKey);
+  }
 }
 
 export async function scrapeCompanyPosts(
@@ -849,14 +894,9 @@ export async function scrapeCompanyPosts(
   }
 
   let allPosts = successful.flatMap((s) => s.posts);
-  const kw = keywordFilter.trim().toLowerCase();
+  const kw = keywordFilter.trim();
   if (kw) {
-    allPosts = allPosts.filter(
-      (p) =>
-        p.content.toLowerCase().includes(kw) ||
-        p.title.toLowerCase().includes(kw) ||
-        p.hashtags.some((h) => h.includes(kw))
-    );
+    allPosts = allPosts.filter((p) => scoreRecordAgainstQuery(p, kw) > 0);
   }
 
   return {
@@ -981,6 +1021,83 @@ export interface DirectSearchResult {
   jobsCount: number;
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeSearchText(text: string): string {
+  return text.normalize('NFKC').toLowerCase();
+}
+
+function buildTokenRegex(token: string): RegExp {
+  const escaped = escapeRegExp(token);
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:s|es|ed|ing|er|ers)?(?=$|[^a-z0-9])`, 'i');
+}
+
+function scoreRecordAgainstQuery(
+  post: LinkedInRecord,
+  rawQuery: string
+): number {
+  const normalizedQuery = normalizeSearchText(rawQuery).trim();
+  if (!normalizedQuery) return 1;
+
+  const fullText = normalizeSearchText(
+    `${post.authorName}\n${post.title}\n${post.content}\n${post.hashtags.join(' ')}`
+  );
+
+  const tokens = normalizedQuery
+    .split(/\s+/)
+    .map((t) => t.replace(/^#/, '').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ''))
+    .filter((t) => t.length >= 2);
+
+  if (tokens.length === 0) {
+    return fullText.includes(normalizedQuery) ? 1 : 0;
+  }
+
+  // Exact contiguous phrase (allowing inflections on the final word, e.g. "test engineering")
+  const phraseRegex = new RegExp(
+    `(?:^|[^a-z0-9])${tokens.map(escapeRegExp).join('\\s+')}(?:s|es|ed|ing|er|ers)?(?=$|[^a-z0-9])`,
+    'i'
+  );
+  if (phraseRegex.test(fullText)) {
+    return 50;
+  }
+
+  if (tokens.length === 1) {
+    return buildTokenRegex(tokens[0]).test(fullText) ? 10 : 0;
+  }
+
+  // For multi-word queries (e.g. "test engineer", "SDET hiring"), require all tokens to
+  // appear within the same sentence or line so unrelated paragraphs don't falsely combine.
+  const segments = fullText
+    .split(/[\n.!?]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const segment of segments) {
+    const allInSegment = tokens.every((token) => buildTokenRegex(token).test(segment));
+    if (allInSegment) {
+      return 20;
+    }
+  }
+
+  return 0;
+}
+
+async function mapInBatches<T, R>(
+  items: T[],
+  batchSize: number,
+  fn: (item: T) => Promise<R>
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = [];
+  for (let i = 0; i < items.length; i += batchSize) {
+    const chunk = items.slice(i, i + batchSize);
+    const settled = await Promise.allSettled(chunk.map(fn));
+    results.push(...settled);
+  }
+  return results;
+}
+
 export async function searchPublicLinkedInDirect(
   query: string,
   targetType: LinkedInRecordType | 'all' = 'all',
@@ -1021,7 +1138,7 @@ export async function searchPublicLinkedInDirect(
   const slugsToScan = baseSlugs.slice(0, 26);
 
   const [feedResults, jobResults] = await Promise.all([
-    Promise.allSettled(slugsToScan.map((slug) => scrapeSingleCompanyPage(slug))),
+    mapInBatches(slugsToScan, 6, (slug) => scrapeSingleCompanyPage(slug)),
     targetType === 'all'
       ? scrapePublicJobs(trimmed).catch(() => [] as LinkedInRecord[])
       : Promise.resolve([] as LinkedInRecord[]),
@@ -1033,23 +1150,12 @@ export async function searchPublicLinkedInDirect(
   );
   const allPosts = fulfilledFeeds.flatMap((r) => r.value.posts);
 
-  const tokens = trimmed
-    .toLowerCase()
-    .split(/\s+/)
-    .map((t) => t.replace(/^#/, ''))
-    .filter((t) => t.length >= 2);
-
   const scoredPosts = allPosts
-    .map((post) => {
-      const haystack = `${post.authorName} ${post.title} ${post.content} ${post.hashtags.join(' ')}`.toLowerCase();
-      let score = 0;
-      if (haystack.includes(trimmed.toLowerCase())) score += 5;
-      for (const token of tokens) {
-        if (haystack.includes(token)) score += 2;
-      }
-      return { post, score };
-    })
-    .filter((item) => item.score > 0 || tokens.length === 0)
+    .map((post) => ({
+      post,
+      score: scoreRecordAgainstQuery(post, trimmed),
+    }))
+    .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score || (b.post.likesCount ?? 0) - (a.post.likesCount ?? 0))
     .map((item) => item.post);
 
