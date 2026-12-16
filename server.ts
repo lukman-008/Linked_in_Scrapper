@@ -14,6 +14,7 @@ import {
   scrapeCompanyPosts,
   scrapePublicJobs,
   scrapePublicLinkedInUrl,
+  searchPublicLinkedInDirect,
   validateLinkedInUrl,
 } from './server/lib/linkedinParser.ts';
 import type { LinkedInRecordType } from './src/types/scraper.ts';
@@ -106,7 +107,7 @@ async function createServer() {
 
   app.post('/api/discover', async (req, res) => {
     try {
-      const { query, targetType } = req.body ?? {};
+      const { query, targetType, useAiSearch } = req.body ?? {};
       if (typeof query !== 'string' || !query.trim()) {
         return res.status(400).json({ error: 'Search query is required.' });
       }
@@ -119,12 +120,34 @@ async function createServer() {
           ? (targetType as LinkedInRecordType | 'all')
           : 'all';
 
-      const result = await discoverPublicLinkedInContent({
-        query: query.trim(),
-        targetType: normalizedType,
-      });
+      const trimmedQuery = query.trim();
 
-      return res.json(result);
+      if (useAiSearch && hasGeminiApiKey()) {
+        try {
+          const aiResult = await discoverPublicLinkedInContent({
+            query: trimmedQuery,
+            targetType: normalizedType,
+          });
+          if (aiResult.records.length > 0) {
+            return res.json(aiResult);
+          }
+        } catch {
+          // Fall through cleanly to direct public LinkedIn feed/jobs scraping
+        }
+      }
+
+      const directRecords = await searchPublicLinkedInDirect(
+        trimmedQuery,
+        normalizedType
+      );
+
+      return res.json({
+        query: trimmedQuery,
+        targetType: normalizedType,
+        records: directRecords,
+        citations: directRecords.map((r) => ({ url: r.url, title: r.title })),
+        overview: `Matched ${directRecords.length} live public LinkedIn records for "${trimmedQuery}".`,
+      });
     } catch (error) {
       const status = error instanceof GeminiQuotaError ? error.statusCode : 502;
       const message =

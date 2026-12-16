@@ -750,7 +750,7 @@ async function scrapeSingleCompanyPage(companyInput: string): Promise<{
 
     if (!postText) return;
 
-    const timeText = card.find('time').first().text().trim();
+    const timeText = card.find('time').first().text().replace(/\s+/g, ' ').trim();
     const reactionsRaw = card
       .find('[data-test-id="social-actions__reaction-count"]')
       .first()
@@ -933,4 +933,82 @@ export async function scrapePublicJobs(
   });
 
   return jobs;
+}
+
+const PUBLIC_FEED_SLUGS = [
+  'google',
+  'openai',
+  'microsoft',
+  'stripe',
+  'nvidia',
+  'meta',
+  'amazon',
+  'netflix',
+  'vercel',
+  'cloudflare',
+  'shopify',
+  'github',
+  'figma',
+  'notionhq',
+];
+
+export async function searchPublicLinkedInDirect(
+  query: string,
+  targetType: LinkedInRecordType | 'all' = 'all'
+): Promise<LinkedInRecord[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  if (targetType === 'job') {
+    return scrapePublicJobs(trimmed);
+  }
+
+  const slugCandidate = trimmed
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+  const slugsToScan =
+    targetType === 'company' && slugCandidate
+      ? Array.from(new Set([slugCandidate, ...PUBLIC_FEED_SLUGS.slice(0, 6)]))
+      : slugCandidate && !PUBLIC_FEED_SLUGS.includes(slugCandidate) && !trimmed.includes(' ')
+        ? [slugCandidate, ...PUBLIC_FEED_SLUGS]
+        : PUBLIC_FEED_SLUGS;
+
+  const [feedResults, jobResults] = await Promise.all([
+    Promise.allSettled(slugsToScan.map((slug) => scrapeSingleCompanyPage(slug))),
+    targetType === 'all'
+      ? scrapePublicJobs(trimmed).catch(() => [] as LinkedInRecord[])
+      : Promise.resolve([] as LinkedInRecord[]),
+  ]);
+
+  const allPosts = feedResults
+    .filter(
+      (r): r is PromiseFulfilledResult<{ companyName: string; companyUrl: string; posts: LinkedInRecord[] }> =>
+        r.status === 'fulfilled'
+    )
+    .flatMap((r) => r.value.posts);
+
+  const tokens = trimmed
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.replace(/^#/, ''))
+    .filter((t) => t.length >= 2);
+
+  const scoredPosts = allPosts
+    .map((post) => {
+      const haystack = `${post.authorName} ${post.title} ${post.content} ${post.hashtags.join(' ')}`.toLowerCase();
+      let score = 0;
+      if (haystack.includes(trimmed.toLowerCase())) score += 5;
+      for (const token of tokens) {
+        if (haystack.includes(token)) score += 2;
+      }
+      return { post, score };
+    })
+    .filter((item) => item.score > 0 || tokens.length === 0)
+    .sort((a, b) => b.score - a.score || (b.post.likesCount ?? 0) - (a.post.likesCount ?? 0))
+    .map((item) => item.post);
+
+  const combined = [...scoredPosts.slice(0, 20), ...jobResults.slice(0, 10)];
+  return combined;
 }

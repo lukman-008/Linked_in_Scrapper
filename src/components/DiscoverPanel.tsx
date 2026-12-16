@@ -262,7 +262,7 @@ export function DiscoverPanel({
               }`}
             >
               <Globe className="h-3.5 w-3.5" />
-              Web Search Index
+              Topic Search
             </button>
           </div>
         </div>
@@ -415,7 +415,7 @@ export function DiscoverPanel({
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Enter topic, person, or hashtag (requires Gemini API key with Search Grounding quota)"
+                  placeholder="Search public LinkedIn posts, companies, and jobs by topic (e.g. AI, security, cloud)"
                   className="h-11 w-full rounded-md border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0A66C2] focus:outline-none focus:ring-2 focus:ring-[#0A66C2]/15"
                 />
               </div>
@@ -428,12 +428,12 @@ export function DiscoverPanel({
                 {loading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Searching Index...
+                    Scanning Feeds...
                   </>
                 ) : (
                   <>
                     <Search className="h-4 w-4" />
-                    Search Web Index
+                    Search Topics
                   </>
                 )}
               </button>
