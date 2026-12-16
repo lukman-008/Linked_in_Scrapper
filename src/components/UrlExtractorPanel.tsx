@@ -315,7 +315,7 @@ export function UrlExtractorPanel({
                             {rec.authorHeadline ? ` — ${rec.authorHeadline}` : ''}
                           </p>
                           {rec.content ? (
-                            <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-slate-700">
+                            <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-700">
                               {rec.content}
                             </p>
                           ) : null}

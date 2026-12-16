@@ -107,7 +107,7 @@ async function createServer() {
 
   app.post('/api/discover', async (req, res) => {
     try {
-      const { query, targetType, useAiSearch } = req.body ?? {};
+      const { query, targetType, useAiSearch, extraCompanies } = req.body ?? {};
       if (typeof query !== 'string' || !query.trim()) {
         return res.status(400).json({ error: 'Search query is required.' });
       }
@@ -121,32 +121,57 @@ async function createServer() {
           : 'all';
 
       const trimmedQuery = query.trim();
+      const extraCompanyList: string[] = Array.isArray(extraCompanies)
+        ? extraCompanies.filter((c): c is string => typeof c === 'string')
+        : typeof extraCompanies === 'string'
+          ? extraCompanies
+              .split(/[,\n]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
 
-      if (useAiSearch && hasGeminiApiKey()) {
-        try {
-          const aiResult = await discoverPublicLinkedInContent({
-            query: trimmedQuery,
-            targetType: normalizedType,
-          });
-          if (aiResult.records.length > 0) {
-            return res.json(aiResult);
+      let aiFallbackNote = '';
+      if (useAiSearch) {
+        if (!hasGeminiApiKey()) {
+          aiFallbackNote =
+            'Web Search Index skipped (no Gemini API key configured); showing direct public company feeds instead. ';
+        } else {
+          try {
+            const aiResult = await discoverPublicLinkedInContent({
+              query: trimmedQuery,
+              targetType: normalizedType,
+            });
+            if (aiResult.records.length > 0) {
+              return res.json(aiResult);
+            }
+            aiFallbackNote =
+              'Web Search Index returned no records; showing direct public company feeds instead. ';
+          } catch (aiErr) {
+            aiFallbackNote =
+              aiErr instanceof Error && aiErr.message.includes('quota')
+                ? 'Web Search Index is rate-limited on this API key; showing direct public company feeds instead. '
+                : 'Web Search Index unavailable; showing direct public company feeds instead. ';
           }
-        } catch {
-          // Fall through cleanly to direct public LinkedIn feed/jobs scraping
         }
       }
 
-      const directRecords = await searchPublicLinkedInDirect(
+      const directResult = await searchPublicLinkedInDirect(
         trimmedQuery,
-        normalizedType
+        normalizedType,
+        extraCompanyList
       );
+
+      const scanSummary =
+        normalizedType === 'job'
+          ? `Found ${directResult.jobsCount} public job listing(s) for "${trimmedQuery}".`
+          : `Matched ${directResult.records.length} record(s) across ${directResult.feedsScanned} public company feeds (${directResult.totalPostsScanned} recent posts scanned)${directResult.jobsCount ? ` + ${directResult.jobsCount} public job listing(s)` : ''}.`;
 
       return res.json({
         query: trimmedQuery,
         targetType: normalizedType,
-        records: directRecords,
-        citations: directRecords.map((r) => ({ url: r.url, title: r.title })),
-        overview: `Matched ${directRecords.length} live public LinkedIn records for "${trimmedQuery}".`,
+        records: directResult.records,
+        citations: directResult.records.map((r) => ({ url: r.url, title: r.title })),
+        overview: `${aiFallbackNote}${scanSummary}`,
       });
     } catch (error) {
       const status = error instanceof GeminiQuotaError ? error.statusCode : 502;

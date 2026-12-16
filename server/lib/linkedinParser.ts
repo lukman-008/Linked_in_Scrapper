@@ -950,30 +950,75 @@ const PUBLIC_FEED_SLUGS = [
   'github',
   'figma',
   'notionhq',
+  'browserstack',
+  'postman',
+  'atlassian',
+  'datadog',
+  'salesforce',
+  'adobe',
+  'uber',
+  'oracle',
+  'ibm',
+  'accenture',
 ];
+
+function sanitizeCompanySlug(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const companyMatch = trimmed.match(/linkedin\.com\/company\/([^/?#]+)/i);
+  const raw = companyMatch ? companyMatch[1] : trimmed.replace(/^@/, '');
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return slug || null;
+}
+
+export interface DirectSearchResult {
+  records: LinkedInRecord[];
+  feedsScanned: number;
+  totalPostsScanned: number;
+  jobsCount: number;
+}
 
 export async function searchPublicLinkedInDirect(
   query: string,
-  targetType: LinkedInRecordType | 'all' = 'all'
-): Promise<LinkedInRecord[]> {
+  targetType: LinkedInRecordType | 'all' = 'all',
+  extraCompanies: string[] = []
+): Promise<DirectSearchResult> {
   const trimmed = query.trim();
-  if (!trimmed) return [];
+  if (!trimmed) {
+    return { records: [], feedsScanned: 0, totalPostsScanned: 0, jobsCount: 0 };
+  }
 
   if (targetType === 'job') {
-    return scrapePublicJobs(trimmed);
+    const jobs = await scrapePublicJobs(trimmed);
+    return {
+      records: jobs,
+      feedsScanned: 0,
+      totalPostsScanned: 0,
+      jobsCount: jobs.length,
+    };
   }
+
+  const customSlugs = extraCompanies
+    .map(sanitizeCompanySlug)
+    .filter((s): s is string => Boolean(s))
+    .slice(0, 10);
 
   const slugCandidate = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-|-$/g, '');
 
-  const slugsToScan =
+  const baseSlugs =
     targetType === 'company' && slugCandidate
-      ? Array.from(new Set([slugCandidate, ...PUBLIC_FEED_SLUGS.slice(0, 6)]))
+      ? Array.from(new Set([...customSlugs, slugCandidate, ...PUBLIC_FEED_SLUGS.slice(0, 10)]))
       : slugCandidate && !PUBLIC_FEED_SLUGS.includes(slugCandidate) && !trimmed.includes(' ')
-        ? [slugCandidate, ...PUBLIC_FEED_SLUGS]
-        : PUBLIC_FEED_SLUGS;
+        ? Array.from(new Set([...customSlugs, slugCandidate, ...PUBLIC_FEED_SLUGS]))
+        : Array.from(new Set([...customSlugs, ...PUBLIC_FEED_SLUGS]));
+
+  const slugsToScan = baseSlugs.slice(0, 26);
 
   const [feedResults, jobResults] = await Promise.all([
     Promise.allSettled(slugsToScan.map((slug) => scrapeSingleCompanyPage(slug))),
@@ -982,12 +1027,11 @@ export async function searchPublicLinkedInDirect(
       : Promise.resolve([] as LinkedInRecord[]),
   ]);
 
-  const allPosts = feedResults
-    .filter(
-      (r): r is PromiseFulfilledResult<{ companyName: string; companyUrl: string; posts: LinkedInRecord[] }> =>
-        r.status === 'fulfilled'
-    )
-    .flatMap((r) => r.value.posts);
+  const fulfilledFeeds = feedResults.filter(
+    (r): r is PromiseFulfilledResult<{ companyName: string; companyUrl: string; posts: LinkedInRecord[] }> =>
+      r.status === 'fulfilled'
+  );
+  const allPosts = fulfilledFeeds.flatMap((r) => r.value.posts);
 
   const tokens = trimmed
     .toLowerCase()
@@ -1009,6 +1053,11 @@ export async function searchPublicLinkedInDirect(
     .sort((a, b) => b.score - a.score || (b.post.likesCount ?? 0) - (a.post.likesCount ?? 0))
     .map((item) => item.post);
 
-  const combined = [...scoredPosts.slice(0, 20), ...jobResults.slice(0, 10)];
-  return combined;
+  const combined = [...scoredPosts.slice(0, 25), ...jobResults.slice(0, 10)];
+  return {
+    records: combined,
+    feedsScanned: fulfilledFeeds.length,
+    totalPostsScanned: allPosts.length,
+    jobsCount: jobResults.length,
+  };
 }

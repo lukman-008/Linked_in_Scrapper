@@ -72,11 +72,14 @@ export function DiscoverPanel({
   // Gemini Web Search state
   const [query, setQuery] = useState('');
   const [targetType, setTargetType] = useState<LinkedInRecordType | 'all'>('post');
+  const [extraCompanies, setExtraCompanies] = useState('');
+  const [useAiSearch, setUseAiSearch] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [records, setRecords] = useState<LinkedInRecord[] | null>(null);
   const [resultHeader, setResultHeader] = useState<string>('');
+  const [resultNote, setResultNote] = useState<string>('');
   const [enrichingId, setEnrichingId] = useState<string | null>(null);
 
   const runCompanyPosts = async (company: string, keyword = postKeyword) => {
@@ -84,6 +87,7 @@ export function DiscoverPanel({
     if (!trimmed) return;
     setLoading(true);
     setError(null);
+    setResultNote('');
     try {
       const response = await fetch('/api/company-posts', {
         method: 'POST',
@@ -115,6 +119,7 @@ export function DiscoverPanel({
     if (!trimmed) return;
     setLoading(true);
     setError(null);
+    setResultNote('');
     try {
       const response = await fetch('/api/jobs', {
         method: 'POST',
@@ -145,15 +150,21 @@ export function DiscoverPanel({
     const activeType = typeOverride ?? targetType;
     setLoading(true);
     setError(null);
+    setResultNote('');
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 20000);
 
     try {
       const response = await fetch('/api/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: trimmed, targetType: activeType }),
+        body: JSON.stringify({
+          query: trimmed,
+          targetType: activeType,
+          extraCompanies: extraCompanies.trim(),
+          useAiSearch,
+        }),
         signal: controller.signal,
       });
       const data = (await response.json()) as DiscoverResponse & { error?: string };
@@ -161,11 +172,12 @@ export function DiscoverPanel({
         throw new Error(data.error || 'Discovery request failed.');
       }
       setRecords(data.records ?? []);
-      setResultHeader(`Indexed Search Results for "${data.query}"`);
+      setResultHeader(`Topic Search Results for "${data.query}"`);
+      setResultNote(data.overview || '');
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         setError(
-          'Search request timed out after 15s (likely due to API rate limiting). Try Company Posts or Public Jobs modes — they scrape LinkedIn directly with zero login and zero API quota.'
+          'Search request timed out. Try Company Posts or Public Jobs modes — they scrape LinkedIn directly with zero login and zero API quota.'
         );
       } else {
         setError(err instanceof Error ? err.message : 'Discovery failed.');
@@ -415,10 +427,18 @@ export function DiscoverPanel({
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search public LinkedIn posts, companies, and jobs by topic (e.g. AI, security, cloud)"
+                  placeholder="Search public LinkedIn posts, companies, and jobs by topic (e.g. AI, security, SDET)"
                   className="h-11 w-full rounded-md border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0A66C2] focus:outline-none focus:ring-2 focus:ring-[#0A66C2]/15"
                 />
               </div>
+
+              <input
+                type="text"
+                value={extraCompanies}
+                onChange={(e) => setExtraCompanies(e.target.value)}
+                placeholder="Extra company handles (optional)"
+                className="h-11 w-full rounded-md border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0A66C2] focus:outline-none focus:ring-2 focus:ring-[#0A66C2]/15 sm:w-64"
+              />
 
               <button
                 type="submit"
@@ -474,6 +494,21 @@ export function DiscoverPanel({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs text-slate-500">
+              <label className="flex cursor-pointer items-center gap-2 text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={useAiSearch}
+                  onChange={(e) => setUseAiSearch(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-[#0A66C2] focus:ring-[#0A66C2]"
+                />
+                <span>Include Google Search Index for individual user posts (requires billed Gemini key)</span>
+              </label>
+              <span>
+                Without login, LinkedIn gates global personal-feed search; direct mode scans 24+ public company feeds & jobs.
+              </span>
             </div>
           </form>
         )}
@@ -544,7 +579,7 @@ export function DiscoverPanel({
                 {resultHeader}
               </h3>
               <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                {records.length} record{records.length === 1 ? '' : 's'} extracted
+                {resultNote || `${records.length} record${records.length === 1 ? '' : 's'} extracted`}
               </p>
             </div>
 
@@ -560,13 +595,55 @@ export function DiscoverPanel({
             )}
           </div>
 
+          {mode === 'web_search' && records.length <= 2 && query.trim() && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-6 py-3 text-xs text-slate-600">
+              <span>
+                Need individual recruiter/personal posts? LinkedIn locks global post search behind login — search Public Jobs directly, add target company handles above, or paste results from your browser into HTML Parser.
+              </span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('jobs');
+                    setJobKeywords(query.trim());
+                    runJobSearch(query.trim(), '');
+                  }}
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                >
+                  Search in Public Jobs
+                </button>
+                {targetType === 'post' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetType('all');
+                      runWebSearch(query, 'all');
+                    }}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                  >
+                    Include Jobs (All Types)
+                  </button>
+                )}
+                {onSwitchTab && (
+                  <button
+                    type="button"
+                    onClick={() => onSwitchTab('parser')}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                  >
+                    Open HTML Parser
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {records.length === 0 ? (
             <div className="px-6 py-12 text-center">
               <p className="text-sm font-medium text-slate-800">
                 No public items were returned for this query.
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Try another company handle, broader job keywords, or paste a URL directly in URL Extractor.
+                Try broader keywords, add extra company handles, switch to Public Jobs, or paste a URL directly in URL Extractor.
               </p>
             </div>
           ) : (
@@ -651,7 +728,7 @@ export function DiscoverPanel({
                       </div>
                     </div>
 
-                    <p className="line-clamp-3 text-sm leading-relaxed text-slate-600">
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700">
                       {rec.content || rec.summary}
                     </p>
 
