@@ -1,0 +1,6 @@
+{
+  "name": "LinkHarvest",
+  "description": "Login-free LinkedIn public post extractor, search-indexed discovery workbench, and structured CSV/JSON parser.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
