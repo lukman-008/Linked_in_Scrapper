@@ -38,7 +38,6 @@ function getAiClient(): GoogleGenAI {
       apiKey,
       httpOptions: {
         headers: { 'User-Agent': 'aistudio-build' },
-        timeout: 9000,
       },
     });
   }
@@ -72,7 +71,7 @@ function mapGeminiError(err: unknown): never {
     msg.includes('API_KEY_INVALID')
   ) {
     throw new GeminiQuotaError(
-      'Gemini API key is missing, expired, or unauthorized (401/403). Please set a valid Gemini API key in Settings > Secrets (note: keys pasted into .env.example are not used at runtime).',
+      'Gemini API key is missing, expired, or unauthorized (401/403). Please set a valid Gemini API key in Settings > Secrets (or in .env if running locally).',
       401
     );
   }
@@ -80,10 +79,12 @@ function mapGeminiError(err: unknown): never {
     msg.includes('429') ||
     msg.includes('RESOURCE_EXHAUSTED') ||
     msg.toLowerCase().includes('quota') ||
-    msg.includes('_TIMEOUT')
+    msg.includes('_TIMEOUT') ||
+    msg.includes('TypeError: unusable') ||
+    msg.includes('Unexpected HTTP client error')
   ) {
     throw new GeminiQuotaError(
-      'Search Grounding exceeded your current Gemini API quota or rate limit (429). Check your usage or select a billing-enabled key in Settings > Secrets. Meanwhile, Company Posts, Jobs Search, URL Extractor, and HTML Parser work directly without Search Grounding.',
+      'Search Grounding is currently rate-limited or unavailable on this API key. Check your Gemini API quota/billing, or use Company Posts, Public Jobs, URL Extractor, and HTML Parser which work directly without Search Grounding.',
       429
     );
   }
@@ -288,13 +289,16 @@ export async function discoverPublicLinkedInContent(params: {
 
   try {
     const searchInteraction = await withTimeout(
-      ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: searchPrompt,
-        tools: [{ type: 'google_search' }],
-        generation_config: { thinking_level: 'low' },
-        store: false,
-      }),
+      ai.interactions.create(
+        {
+          model: 'gemini-4-hydrogen',
+          input: searchPrompt,
+          tools: [{ type: 'google_search' }],
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        },
+        { retries: { strategy: 'none' } }
+      ),
       10000,
       'SEARCH_GROUNDING'
     );
@@ -322,20 +326,23 @@ export async function recoverUrlViaSearchGrounding(
 
   try {
     const interaction = await withTimeout(
-      ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: [
-          `Look up publicly indexed details for this LinkedIn URL: ${url}.`,
-          `Respond with these exact labels:`,
-          `TITLE: <title or headline>`,
-          `AUTHOR: <author or company>`,
-          `DATE: <date or unknown>`,
-          `SUMMARY: <factual summary of the post, article, or page from search results>`,
-        ].join('\n'),
-        tools: [{ type: 'google_search' }],
-        generation_config: { thinking_level: 'low' },
-        store: false,
-      }),
+      ai.interactions.create(
+        {
+          model: 'gemini-4-hydrogen',
+          input: [
+            `Look up publicly indexed details for this LinkedIn URL: ${url}.`,
+            `Respond with these exact labels:`,
+            `TITLE: <title or headline>`,
+            `AUTHOR: <author or company>`,
+            `DATE: <date or unknown>`,
+            `SUMMARY: <factual summary of the post, article, or page from search results>`,
+          ].join('\n'),
+          tools: [{ type: 'google_search' }],
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        },
+        { retries: { strategy: 'none' } }
+      ),
       9000,
       'RECOVER_URL'
     );
@@ -383,18 +390,21 @@ export async function parseRawHtmlOrTextWithGemini(
     const { detectedFormat, cleanedText } = compactHtmlForAi(rawInput);
 
     const interaction = await withTimeout(
-      ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        system_instruction:
-          'Extract every LinkedIn post, article, profile, company, or job entry found in the provided HTML or text into structured records. Never fabricate engagement numbers or URLs.',
-        input: `Extract all LinkedIn items from this ${detectedFormat.toUpperCase()}:\n\n${cleanedText}`,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: RECORD_ARRAY_SCHEMA,
+      ai.interactions.create(
+        {
+          model: 'gemini-3.5-flash-lite',
+          system_instruction:
+            'Extract every LinkedIn post, article, profile, company, or job entry found in the provided HTML or text into structured records. Never fabricate engagement numbers or URLs.',
+          input: `Extract all LinkedIn items from this ${detectedFormat.toUpperCase()}:\n\n${cleanedText}`,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: RECORD_ARRAY_SCHEMA,
+          },
+          store: false,
         },
-        store: false,
-      }),
+        { retries: { strategy: 'none' } }
+      ),
       6000,
       'PARSE_HTML'
     );
